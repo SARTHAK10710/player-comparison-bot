@@ -1,0 +1,255 @@
+{
+  "name": "Player Comparison Bot",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "compare",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-webhook",
+      "name": "Message In",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        320
+      ],
+      "webhookId": "player-comparison"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Node 2: parse input. Accepts { \"message\": \"Haaland vs Mbappe\" } or an\n// explicit { \"player_a\": \"...\", \"player_b\": \"...\" } in the webhook body.\nconst body = $json.body || $json; // n8n puts posted JSON under .body\nlet a = body.player_a;\nlet b = body.player_b;\nif ((!a || !b) && body.message) {\n  const m = String(body.message).split(/\\s+(?:vs\\.?|v\\.?|versus|against)\\s+/i);\n  a = (m[0] || '').trim();\n  b = (m[1] || '').trim();\n}\nif (!a || !b) {\n  throw new Error('Provide player_a and player_b, or a \"message\" like \"Haaland vs Mbappe\".');\n}\nreturn [{ json: { player_a: a, player_b: b } }];"
+      },
+      "id": "node-parse",
+      "name": "Parse matchup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{ $env.API_FOOTBALL_HOST || 'api-football-v1.p.rapidapi.com' }}/v3/players?search={{ encodeURIComponent($json.player_a) }}&season={{ $env.SEASON || 2023 }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-rapidapi-key",
+              "value": "={{ $env.RAPIDAPI_KEY }}"
+            },
+            {
+              "name": "x-rapidapi-host",
+              "value": "={{ $env.API_FOOTBALL_HOST || 'api-football-v1.p.rapidapi.com' }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-stats-a",
+      "name": "Stats · Player A",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://{{ $env.API_FOOTBALL_HOST || 'api-football-v1.p.rapidapi.com' }}/v3/players?search={{ encodeURIComponent($('Parse matchup').item.json.player_b) }}&season={{ $env.SEASON || 2023 }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-rapidapi-key",
+              "value": "={{ $env.RAPIDAPI_KEY }}"
+            },
+            {
+              "name": "x-rapidapi-host",
+              "value": "={{ $env.API_FOOTBALL_HOST || 'api-football-v1.p.rapidapi.com' }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "node-stats-b",
+      "name": "Stats · Player B",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Node 3 → 4 prep: normalize both API-Football responses into one-line stat\n// lines, then build the OpenAI-compatible LLM request body (Gemini by default).\nfunction aggregate(resp, fallbackName) {\n  const entry = (resp && resp.response && resp.response[0]) || null;\n  if (!entry) return { name: fallbackName, line: fallbackName + ' — no stats found' };\n  const p = entry.player || {};\n  const stats = entry.statistics || [];\n  const primary = [...stats].sort((x, y) => (y?.games?.minutes || 0) - (x?.games?.minutes || 0))[0] || {};\n  const sum = (pick) => stats.reduce((t, s) => t + (pick(s) || 0), 0);\n  const name = [p.firstname, p.lastname].filter(Boolean).join(' ') || fallbackName;\n  const season = primary?.league?.season || 2023;\n  const label = season + '/' + String((season + 1) % 100).padStart(2, '0');\n  const line = name + ' — ' + (primary?.team?.name || '-') + ' (' + (primary?.league?.name || '-') + '), '\n    + (primary?.games?.position || '-') + ', ' + label + ': '\n    + sum((s) => s?.games?.appearences) + ' apps, ' + sum((s) => s?.games?.minutes) + ' min, '\n    + sum((s) => s?.goals?.total) + ' goals, ' + sum((s) => s?.goals?.assists) + ' assists, '\n    + sum((s) => s?.shots?.total) + ' shots, ' + sum((s) => s?.dribbles?.success) + ' dribbles, '\n    + (primary?.games?.rating ? Number(primary.games.rating).toFixed(2) : 'n/a') + ' rating';\n  return { name, line };\n}\n\nconst parse = $('Parse matchup').item.json;\nconst a = aggregate($('Stats · Player A').item.json, parse.player_a);\nconst b = aggregate($('Stats · Player B').item.json, parse.player_b);\n\nconst llmBody = JSON.stringify({\n  model: 'gemini-3.6-flash',\n  max_tokens: 4096,\n  messages: [\n    { role: 'system', content: 'You compare two footballers from their stat lines. Be concise.\\nOutput: 1 line verdict, then 2-3 bullets on the dimensions that decide it,\\nthen 1 caveat (minutes, position, or sample size). No hype, no filler.' },\n    { role: 'user', content: 'Player A: ' + a.line + '\\nPlayer B: ' + b.line },\n  ],\n});\n\nreturn [{ json: { playerA: a.name, playerB: b.name, lineA: a.line, lineB: b.line, llmBody } }];"
+      },
+      "id": "node-build",
+      "name": "Build comparison",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.LLM_API_KEY }}"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.llmBody }}",
+        "options": {}
+      },
+      "id": "node-llm",
+      "name": "LLM · verdict",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.DISCORD_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: '**⚽ ' + $('Build comparison').item.json.playerA + ' vs ' + $('Build comparison').item.json.playerB + '**\\n\\n' + $json.choices[0].message.content }) }}",
+        "options": {}
+      },
+      "id": "node-discord",
+      "name": "Post to Discord",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ playerA: $('Build comparison').item.json.playerA, playerB: $('Build comparison').item.json.playerB, verdict: $('LLM · verdict').item.json.choices[0].message.content }) }}",
+        "options": {}
+      },
+      "id": "node-respond",
+      "name": "Reply",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1780,
+        320
+      ]
+    }
+  ],
+  "connections": {
+    "Message In": {
+      "main": [
+        [
+          {
+            "node": "Parse matchup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse matchup": {
+      "main": [
+        [
+          {
+            "node": "Stats · Player A",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stats · Player A": {
+      "main": [
+        [
+          {
+            "node": "Stats · Player B",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stats · Player B": {
+      "main": [
+        [
+          {
+            "node": "Build comparison",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build comparison": {
+      "main": [
+        [
+          {
+            "node": "LLM · verdict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM · verdict": {
+      "main": [
+        [
+          {
+            "node": "Post to Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Discord": {
+      "main": [
+        [
+          {
+            "node": "Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "description": "Conversational player comparison: Webhook → parse two names → API-Football stats ×2 → LLM verdict (Gemini by default) → Discord + webhook reply. Set env vars: RAPIDAPI_KEY, API_FOOTBALL_HOST, SEASON, LLM_API_KEY, DISCORD_WEBHOOK_URL."
+  },
+  "tags": []
+}
