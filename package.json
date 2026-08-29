@@ -1,0 +1,31 @@
+{
+  "name": "player-comparison-bot",
+  "version": "1.0.0",
+  "description": "A conversational Discord bot: send two footballer names, it pulls each player's stats and uses an LLM (Google Gemini) to return a short verdict on who edges it and why.",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "register": "node src/register-commands.js",
+    "compare": "node src/index.js --compare",
+    "dry-run": "node src/index.js --dry-run --compare"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "n8n",
+    "football",
+    "stats",
+    "comparison",
+    "gemini",
+    "discord",
+    "bot"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^17.4.2",
+    "openai": "^7.8.0"
+  }
+}
